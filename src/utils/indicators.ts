@@ -1,95 +1,77 @@
-import { Candle } from "../types";
+import type { Candle } from "../types";
 
-/**
- * Calculates Exponential Moving Average (EMA) for a series of numbers
- * @param data Array of numbers (e.g., closing prices)
- * @param period EMA period (e.g., 5 or 13)
- */
-export function calculateEMA(data: number[], period: number): number[] {
-  if (data.length === 0) return [];
-  
+export function calculateEMA(values: number[], period: number): (number | null)[] {
+  const result: (number | null)[] = new Array(values.length).fill(null);
+  if (values.length < period || period <= 0) return result;
+
+  let sum = 0;
+  for (let i = 0; i < period; i++) sum += values[i];
+  let ema = sum / period;
+  result[period - 1] = ema;
+
   const k = 2 / (period + 1);
-  const ema: number[] = [];
-  
-  // Start with simple moving average or first value
-  let prevEma = data[0];
-  ema.push(Number(prevEma.toFixed(2)));
-  
-  for (let i = 1; i < data.length; i++) {
-    const currentEma = data[i] * k + prevEma * (1 - k);
-    ema.push(Number(currentEma.toFixed(2)));
-    prevEma = currentEma;
+  for (let i = period; i < values.length; i++) {
+    ema = values[i] * k + ema * (1 - k);
+    result[i] = ema;
   }
-  
-  return ema;
+  return result;
 }
 
-/**
- * Takes an array of candles with missing EMA values and calculates them dynamically based on close prices.
- */
-export function enrichCandlesWithEMA(
-  candles: Omit<Candle, "ema5" | "ema13">[],
-  fastPeriod: number = 5,
-  slowPeriod: number = 13
-): Candle[] {
-  const closes = candles.map(c => c.close);
-  const ema5Values = calculateEMA(closes, fastPeriod);
-  const ema13Values = calculateEMA(closes, slowPeriod);
-  
-  return candles.map((candle, index) => ({
-    ...candle,
-    ema5: ema5Values[index] ?? candle.close,
-    ema13: ema13Values[index] ?? candle.close,
-  })) as Candle[];
+export function calculateRSI(values: number[], period: number): (number | null)[] {
+  const result: (number | null)[] = new Array(values.length).fill(null);
+  if (values.length <= period || period <= 0) return result;
+
+  let gainSum = 0;
+  let lossSum = 0;
+  for (let i = 1; i <= period; i++) {
+    const diff = values[i] - values[i - 1];
+    if (diff >= 0) gainSum += diff;
+    else lossSum += Math.abs(diff);
+  }
+
+  let avgGain = gainSum / period;
+  let avgLoss = lossSum / period;
+  result[period] = avgLoss === 0 ? 100 : 100 - 100 / (1 + avgGain / avgLoss);
+
+  for (let i = period + 1; i < values.length; i++) {
+    const diff = values[i] - values[i - 1];
+    const gain = diff >= 0 ? diff : 0;
+    const loss = diff < 0 ? Math.abs(diff) : 0;
+
+    avgGain = (avgGain * (period - 1) + gain) / period;
+    avgLoss = (avgLoss * (period - 1) + loss) / period;
+
+    result[i] = avgLoss === 0 ? 100 : 100 - 100 / (1 + avgGain / avgLoss);
+  }
+  return result;
 }
 
-/**
- * Simulates a new gold candle based on previous candle parameters
- */
-export function generateNextCandle(prevCandle: Candle, trend: "up" | "down" | "flat" | "volatile"): Omit<Candle, "ema5" | "ema13"> {
-  const currentPrice = prevCandle.close;
-  let changePercent = 0.0005; // 0.05% typical 1m move
-  
-  if (trend === "volatile") {
-    changePercent = 0.0015; // 0.15% for volatility
+export function calculateBollinger(
+  candles: Candle[],
+  period = 20,
+  stdDevMult = 2
+): { upper: (number | null)[]; middle: (number | null)[]; lower: (number | null)[] } {
+  const upper: (number | null)[] = new Array(candles.length).fill(null);
+  const middle: (number | null)[] = new Array(candles.length).fill(null);
+  const lower: (number | null)[] = new Array(candles.length).fill(null);
+
+  if (candles.length < period) return { upper, middle, lower };
+
+  for (let i = period - 1; i < candles.length; i++) {
+    let sum = 0;
+    for (let j = i - period + 1; j <= i; j++) sum += candles[j].close;
+    const mean = sum / period;
+
+    let sq = 0;
+    for (let j = i - period + 1; j <= i; j++) {
+      const d = candles[j].close - mean;
+      sq += d * d;
+    }
+    const sd = Math.sqrt(sq / period);
+    middle[i] = mean;
+    upper[i] = mean + stdDevMult * sd;
+    lower[i] = mean - stdDevMult * sd;
   }
-  
-  const maxMove = currentPrice * changePercent;
-  let move = (Math.random() - 0.5) * maxMove;
-  
-  if (trend === "up") {
-    move = (Math.random() * 0.7 - 0.2) * maxMove; // Bias positive
-  } else if (trend === "down") {
-    move = (Math.random() * 0.7 - 0.5) * maxMove; // Bias negative
-  } else if (trend === "flat") {
-    move = (Math.random() - 0.5) * (maxMove * 0.4); // Narrow moves
-  }
-  
-  const nextClose = Number((currentPrice + move).toFixed(2));
-  const open = prevCandle.close;
-  
-  const spread = Math.random() * (maxMove * 0.8);
-  const high = Number((Math.max(open, nextClose) + spread * 0.5).toFixed(2));
-  const low = Number((Math.min(open, nextClose) - spread * 0.5).toFixed(2));
-  
-  const volume = Math.floor(Math.random() * 800 + 400);
-  
-  // Generate a random time HH:MM (+1 minute)
-  const [h, m] = prevCandle.time.split(":").map(Number);
-  let nextM = m + 1;
-  let nextH = h;
-  if (nextM >= 60) {
-    nextM = 0;
-    nextH = (h + 1) % 24;
-  }
-  const timeStr = `${String(nextH).padStart(2, "0")}:${String(nextM).padStart(2, "0")}`;
-  
-  return {
-    time: timeStr,
-    open,
-    high,
-    low,
-    close: nextClose,
-    volume
-  };
+
+  return { upper, middle, lower };
 }
